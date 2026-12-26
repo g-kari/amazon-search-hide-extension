@@ -31,9 +31,11 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
     const CROWL_INTERVAL = 1000;					// クロールの最低間隔（ミリ秒）
     const DEFAULT_CACHE_TIME = 100*24*60*60*1000;	// キャッシュ管理でのデフォルト削除基準（最終参照からのミリ秒）
     const SESSION_CACHE_TIME = 1 * 60 * 1000;		// 再スキャン禁止時間（ミリ秒）。個別で設定される
+    const AUTO_SCAN_CACHE_TIME = 6 * 60 * 60 * 1000;	// 自動スキャン済みとみなす期間（ミリ秒）
     const POP_TIME = 2700;							// ポップアップの表示時間（ミリ秒）
     const POP_DELAY = 500;							// 細切れになりがちなポップアップをまとめるためのディレイ時間（ミリ秒）
     const KAKUSU_BUTTON_TEXT = "[非表示]";			// 非表示設定ボタンのテキスト
+    const SERIES_BUTTON_TEXT = "[シリーズ非表示]";	// シリーズ非表示設定ボタンのテキスト
     const SAKURA_LINK_TEXT = "[サクラ]";			// サクラチェッカーへのリンクテキスト
     const KEEPA_LINK_TEXT = "[keepa]";			// keepaへのリンクテキスト
 
@@ -285,6 +287,33 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
             }
         }
     };
+
+    ////////////////////////////////
+    // シリーズ非表示キャッシュ（localStorageを使用。キーは正規化したシリーズ名）
+    const normalizeSeriesName = (name) => String(name).replace(/[\s　,、]+/g, "").toLowerCase();
+    const setSeriesHideCache = (key) => localStorage.setItem("NGSERIES" + key, String(Date.now()));
+    const getSeriesHideCache = (key) => Number(localStorage.getItem("NGSERIES" + key));
+    const removeSeriesHideCache = (key) => localStorage.removeItem("NGSERIES" + key);
+    const setSeriesUndoCache = (keys) => sessionStorage.setItem("SERIES_UNDO_CACHE", keys.join(","));
+    const getSeriesUndoCache = () => {
+        const s = sessionStorage.getItem("SERIES_UNDO_CACHE");
+        if(!s) return [];
+        return s.split(",");
+    };
+
+    ////////////////////////////////
+    // アイテムからシリーズ情報（シリーズ名）を取得する。
+    // 検索結果の「全○巻中第○巻: シリーズ名」リンク（hrefにdbs_s_ks_series_rwt_tkinを含む）を使う。
+    // リンク先ASINはシリーズ固有とは限らないため、同一判定はシリーズ名で行う
+    const getSeriesInfo = (li) => {
+        const a = li.querySelector('a[href*="dbs_s_ks_series_rwt_tkin"]');
+        if(!a) return null;
+        const text = a.textContent.trim();
+        const m = text.match(/^全\s*[0-9０-９]+\s*巻中第\s*[0-9０-９]+\s*巻\s*[:：]\s*(.+)$/);
+        const name = (m ? m[1] : text).trim();
+        if(!name) return null;
+        return { name: name, key: normalizeSeriesName(name) };
+    };
     const expirationLocalCache = (cache_time) => {
         if(!cache_time){
             cache_time = DEFAULT_CACHE_TIME;
@@ -335,10 +364,19 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
     };
 
     ////////////////////////////////
+    // 自動スキャン済みキャッシュ（localStorage。自動スキャンのやり直しを抑えるため長めに保持）
+    const setAutoScannedCache = (asin) => localStorage.setItem("ASCAN" + asin, String(Date.now()));
+    const getAutoScannedCache = (asin) => {
+        const t = Number(localStorage.getItem("ASCAN" + asin));
+        return !!t && (Date.now() - t) <= AUTO_SCAN_CACHE_TIME;
+    };
+
+    ////////////////////////////////
     // Undoキャッシュ（sessionStorageなのでブラウザのタブを閉じると消える。また他のタブと共有もされない）
     const clearUndoCache = () => {
         sessionStorage.removeItem("HIDE_UNDO_CACHE");
         sessionStorage.removeItem("REMOVE_UNDO_CACHE");
+        sessionStorage.removeItem("SERIES_UNDO_CACHE");
     };
     const setHideUndoCache = (asins) => {
         clearUndoCache();
@@ -486,6 +524,7 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
         let node_template = null;
         let node_template_sakura = null;
         let node_template_keepa = null;
+        let node_template_series = null;
         if(b_sakura_link_visible || b_kakusu_button_visible){
             node_template = document.createElement("span");
             node_template.setAttribute("kakusu", "outer");
@@ -522,8 +561,19 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
                 anode.textContent = KAKUSU_BUTTON_TEXT;
                 node_template.appendChild(anode);
             }
+            if(b_kakusu_button_visible){
+                let snode = null;
+                snode = document.createElement("a");
+                snode.classList.add("a-size-small");
+                snode.setAttribute("href", "javascript:void(0);");
+                snode.setAttribute("kakusu", "series");
+                snode.setAttribute("title", "シリーズをすべて表示/非表示");
+                snode.textContent = SERIES_BUTTON_TEXT;
+                node_template.appendChild(snode);
+            }
             node_template_sakura = node_template.querySelector('a[kakusu="sakura"]');
             node_template_keepa = node_template.querySelector('a[kakusu="keepa"]');
+            node_template_series = node_template.querySelector('a[kakusu="series"]');
         }
 
         // メインループ
@@ -532,6 +582,7 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
         for(const li of li_list){
             const asin = sanitizeASIN(li.getAttribute("data-asin"));
             if(!asin) continue;
+            const series_info = getSeriesInfo(li);
             li.setAttribute("kakusuflag", "2"); // 処理済みフラグ
             if(b_sponcer_product_hide && li.querySelector('*[class*="sponsored"],*[data-component-type*="sponsored"]')){
                 // スポンサープロダクトの非表示
@@ -541,6 +592,10 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
             }else if(getHideCache(asin)){
                 // 非表示設定されているものを非表示
                 touchHideCache(asin); // キャッシュの最終参照時刻更新
+                li.classList.add("kakusu");
+                hide_count++;
+            }else if(series_info && getSeriesHideCache(series_info.key)){
+                // シリーズ非表示設定されているものを非表示
                 li.classList.add("kakusu");
                 hide_count++;
             }else{
@@ -559,8 +614,13 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
                     if(b_keepa_link_visible && node_template_keepa){
                         node_template_keepa.setAttribute("href", "https://keepa.com/#!product/5-" + asin);
                     }
-                    // テンプレートをコピーして追加
-                    target_node.appendChild(node_template.cloneNode(true));
+                    // テンプレートをコピーして追加（シリーズがないアイテムでは[シリーズ非表示]を除く）
+                    const clone = node_template.cloneNode(true);
+                    if(!series_info){
+                        const s = clone.querySelector('a[kakusu="series"]');
+                        if(s) s.remove();
+                    }
+                    target_node.appendChild(clone);
                     // ここで[非表示]ボタンのクリック処理も追加するつもりだったが、他のイベント処理で消えることがあったので別のやり方にする
                 }
             }
@@ -618,6 +678,38 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
             event.preventDefault(); // ページ遷移無効
             return false;
         }), false);
+
+        document.addEventListener("click", ((event) => {
+            // 「シリーズ非表示設定」をクリックしたか判定
+            const e = event.target;
+            if(e.getAttribute("kakusu") != "series") return true;
+
+            // 親要素を巡っていき、最初に見つけたdata-asinのASINを使う
+            let li = e.parentNode;
+            let asin = null;
+            while(li){
+                asin = sanitizeASIN(li.getAttribute("data-asin"));
+                if(asin) break;
+                li = li.parentNode;
+            }
+            if(!asin) return true;
+            const series_info = getSeriesInfo(li);
+            if(!series_info) return true;
+
+            // シリーズの表示/非表示を切り替える
+            if(!getSeriesHideCache(series_info.key)){
+                setSeriesHideCache(series_info.key);
+                setSeriesUndoCache([series_info.key]);
+                popup("シリーズ「" + series_info.name + "」を非表示にしました");
+            } else {
+                removeSeriesHideCache(series_info.key);
+                clearUndoCache();
+                popup("シリーズ「" + series_info.name + "」の非表示を解除しました");
+            }
+            hideMain(null); // ページ内へ即反映
+            event.preventDefault(); // ページ遷移無効
+            return false;
+        }), false);
     }
 
     ////////////////////////////////
@@ -638,10 +730,11 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
 
     ////////////////////////////////
     // スキャンして購入済みASINをキャッシュに保存
-    const scanBought = async () => {
+    const scanBought = async (auto) => {
         // 検索結果のリストを取得
         const li_list = getLIST();
         if(li_list.length == 0){
+            if(auto) return;
             popup("検索結果がありません", true);
             return;
         }
@@ -662,6 +755,8 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
                 touchHideCache(asin); // キャッシュ更新（最終参照時刻を更新）
             }else if(getScannedCache(asin)){
                 skip_count++;
+            }else if(auto && getAutoScannedCache(asin)){
+                skip_count++;
             }else if(window.getComputedStyle(li).display == "none"){
                 // すでに非表示（他のスクリプトで消された可能性）
             }else{
@@ -669,7 +764,7 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
             }
         }
 
-        const prog = createPopupElement("oshirase-pop-large", "-"); // 進捗をポップアップでお知らせする部分
+        const prog = auto ? null : createPopupElement("oshirase-pop-large", "-"); // 進捗をポップアップでお知らせする部分
         let bought_asins = [];
         let kdp_asins = [];
         let scanned_asins = [];
@@ -679,7 +774,7 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
             // 残り0個になったら終了
             const remain = crawl_asins.length;
             if(remain <= 0) break;
-            prog.textContent = crawl_asins[0] + "あたりをスキャン中(残り" + remain + ")";
+            if(prog) prog.textContent = crawl_asins[0] + "あたりをスキャン中(残り" + remain + ")";
 
             // 前回との間隔がCROWL_INTERVALより短い場合はスリープする
             let now_time = Date.now();
@@ -702,6 +797,7 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
                         if(!response.ok) throw Error(response.statusText);
                         return response.text();
                     }).then((text) => {
+                        setAutoScannedCache(asin);
                         if(/id="e?booksInstantOrderUpdate_feature_div"/.test(text)){ // kindle本のページか確認
                             if(/\sid="e?booksInstantOrderUpdate"/.test(text)){
                                 setHideCache(asin); // 非表示キャッシュに追加
@@ -730,8 +826,8 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
         if(b_perhaps_kdp_hide) result_str += "(うち" + kdp_asins.length + "件がKDP疑い)";
         if(skip_count > 0) result_str += "<br>" + skip_count + "件はスキャンしたばかりなのでスキップ";
         if(error_asins.length > 0) result_str += "<br>" + error_asins.length + "件がエラーになりました";
-        setHideUndoCache(bought_asins.concat(kdp_asins, scanned_asins))
-        prog.innerHTML = result_str;
+        if(!auto) setHideUndoCache(bought_asins.concat(kdp_asins, scanned_asins))
+        if(prog) prog.innerHTML = result_str;
 
         // 非表示処理をする
         for(const li of getLIST()){
@@ -743,7 +839,15 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
                 li.classList.add("kakusu-kdp");
             }
         }
-        fadeoutElement(prog); // 進捗のポップアップをフェードアウトしながら削除
+        if(prog) fadeoutElement(prog); // 進捗のポップアップをフェードアウトしながら削除
+
+        // 自動スキャン時は、見つかった購入済みをそのまま非表示まで適用する
+        if(auto){
+            if(bought_asins.length + kdp_asins.length > 0){
+                popup("自動スキャン：購入済み" + (bought_asins.length + kdp_asins.length) + "件を非表示にしました");
+            }
+            hideMain(null);
+        }
     };
 
     ////////////////////////////////
@@ -753,7 +857,8 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
         let pop_text = "";
         const hide_undo_asins = getHideUndoCache();
         const remove_undo_asins = getRemoveUndoCache();
-        if(hide_undo_asins.length <= 0 && remove_undo_asins.length <= 0){
+        const series_undo_keys = getSeriesUndoCache();
+        if(hide_undo_asins.length <= 0 && remove_undo_asins.length <= 0 && series_undo_keys.length <= 0){
             pop_text = "Undo情報なし";
         }else{
             // 非表示キャッシュを元に戻す
@@ -763,6 +868,9 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
             }
             for(const asin of remove_undo_asins){
                 setHideCache(asin);
+            }
+            for(const key of series_undo_keys){
+                removeSeriesHideCache(key);
             }
             // 非表示を取りやめ
             const li_list = getLIST();
@@ -784,9 +892,16 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
             if(remove_undo_asins.length > 0){
                 pop_text += remove_undo_asins.length + "件のNGASINを復帰";
             }
+            if(series_undo_keys.length > 0){
+                if(hide_undo_asins.length > 0 || remove_undo_asins.length > 0){
+                    pop_text += ", ";
+                }
+                pop_text += series_undo_keys.length + "件のシリーズ非表示をキャンセル";
+            }
             pop_text += ")";
         }
         clearUndoCache();
+        hideMain(null); // シリーズ解除などをページ内へ反映
 
         // ポップ表示
         popup(pop_text);
@@ -871,6 +986,7 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
         const chkbox_keepa = create_chkbox("config-setting-keepa", "KEEPA_LINK_HIDE", "[keepa]リンクを<strong>表示しない</strong>");
         const chkbox_kakusu = create_chkbox("config-setting-kakusu", "KAKUSU_BUTTON_HIDE", "[非表示]ボタンを<strong>表示しない</strong>");
         const chkbox_onlyamazon = create_chkbox("config-setting-onlyamazon", "ONLYAMAZON_BUTTON_HIDE", "「出品者Amazon.co.jpを選択」ボタンを<strong>表示しない</strong>");
+        const chkbox_autoscan = create_chkbox("config-setting-autoscan", "AUTO_SCAN_OFF", "ページ表示時の購入済み自動スキャンを<strong>やらない</strong>");
 
         // ダイアログを閉じるボタン
         const button_close = document.createElement("button");
@@ -901,6 +1017,8 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
         config.appendChild(chkbox_kakusu);
         config.appendChild(document.createElement("br"));
         config.appendChild(chkbox_onlyamazon);
+        config.appendChild(document.createElement("br"));
+        config.appendChild(chkbox_autoscan);
         config.appendChild(document.createElement("br"));
         config.appendChild(button_close);
 
@@ -1176,4 +1294,10 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
 
     // 非表示処理
     hideMain(null);
+
+    // 購入済みの自動スキャン（「各種設定」でOFFにできる）。
+    // 結果リストの描画が落ち着くのを少し待ってから実行する
+    if(!localStorage.getItem("AUTO_SCAN_OFF")){
+        setTimeout(() => scanBought(true), 1500);
+    }
 })();

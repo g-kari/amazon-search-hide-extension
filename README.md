@@ -10,7 +10,8 @@ https://raw.githubusercontent.com/g-kari/amazon-search-hide-extension/main/amazo
 
 - ヘッダの `@updateURL` / `@downloadURL` をこのリポジトリの raw URL に向けてあるので、**Tampermonkey の自動更新が GitHub から効く**
 - 改変するときは `amazon-search-hide.user.js` を編集し、`@version` を上げて main へ push する。それだけで各ブラウザへ自動配布される
-- 原典（Greasy Fork 版）との違いは更新元 URL のみ。スクリプト名と `@namespace` は原典と同じなので、原典を入れている環境では同じスクリプトとして上書きされ、更新元がこちらに切り替わる
+- スクリプト名と `@namespace` は原典と同じなので、原典を入れている環境では同じスクリプトとして上書きされ、更新元がこちらに切り替わる
+- 原典からの改変点： 更新元 URL の変更のほか、v1.5.3 で「ページ表示時に購入済みを自動スキャンして非表示」（各種設定で OFF 可）、v1.5.4 で「[シリーズ非表示] ボタン（シリーズ名をキーにシリーズ全巻を非表示。同じボタンの再押しで解除、Undo にも対応）」を追加
 
 ## ライセンスと原典
 
