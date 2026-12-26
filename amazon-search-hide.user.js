@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amazon.co.jp検索非表示
 // @namespace    https://www.amazon.co.jp/b/
-// @version      1.5.5
+// @version      1.6.0
 // @description  Amazon.co.jpの検索で任意の商品やスポンサープロダクトなどを非表示。コマンド「Kindle注文済みスキャン」で注文済みを非表示にもできます
 // @match        https://www.amazon.co.jp/s?*
 // @match        https://www.amazon.co.jp/s/*
@@ -30,7 +30,9 @@
 // 本体の改変点: v1.5.3でページ表示時の購入済み自動スキャン（「各種設定」で
 // OFF可）を追加、v1.5.4で[シリーズ非表示]ボタン（シリーズ単位の非表示）を追加、
 // v1.5.5で自動スキャンの発火を「結果アイテムの追加検知＋デバウンス」に変え、
-// 再読み込みなしのページ遷移でも効くようにした。それ以外は原典のままです。
+// 再読み込みなしのページ遷移でも効くようにした。v1.6.0で「漫画のみ表示」
+// （詳細ページのカテゴリで判定、メニューコマンドでON/OFF）を追加。
+// それ以外は原典のままです。
 
 (() => {
     "use strict";
@@ -119,6 +121,9 @@
 
         // 非表示、次に非表示、KDP疑いのスタイルシート
         ".kakusu{" +
+        "  display: none !important;"+
+        "}" +
+        ".kakusu-manga{" +
         "  display: none !important;"+
         "}" +
         ".kakusu-temp, .kakusu-bought, .kakusu-kdp{" +
@@ -660,6 +665,12 @@
         if(records && li_list.length > 0){
             scheduleAutoScan();
         }
+
+        // 漫画のみ表示がONなら、判定済みの反映と未判定分のスキャン予約
+        if(isMangaOnly()){
+            applyMangaFilter();
+            scheduleMangaScan();
+        }
     };
 
     ////////////////////////////////
@@ -882,6 +893,130 @@
                 autoScanRunning = false;
             }
         }, 2000);
+    };
+
+    ////////////////////////////////
+    // 漫画のみ表示（検索側に漫画カテゴリの絞り込みが無いページ向け）。
+    // 詳細ページのパンくず・商品情報のカテゴリに「マンガ」が含まれるかで判定する。
+    // ライトノベルは上位カテゴリが「コミック・ラノベ・BL」でも末端が
+    // 「ライトノベル」なので、漫画には含めない
+    const MANGA_CACHE_TIME = 30 * 24 * 60 * 60 * 1000; // 漫画判定キャッシュの保持期間（ミリ秒）
+    const getMangaCache = (asin) => {
+        const v = localStorage.getItem("MANGA" + asin);
+        if(!v) return null;
+        const sep = v.indexOf(":");
+        if(sep < 0) return null;
+        if(Date.now() - Number(v.slice(sep + 1)) > MANGA_CACHE_TIME) return null;
+        return v.slice(0, sep) === "1";
+    };
+    const setMangaCache = (asin, is_manga) => localStorage.setItem("MANGA" + asin, (is_manga ? "1" : "0") + ":" + Date.now());
+    const isMangaOnly = () => !!localStorage.getItem("MANGA_ONLY");
+
+    // 判定済みキャッシュを現在のリストへ反映する
+    const applyMangaFilter = () => {
+        const on = isMangaOnly();
+        for(const li of getLIST()){
+            const asin = sanitizeASIN(li.getAttribute("data-asin"));
+            if(!asin) continue;
+            if(on && getMangaCache(asin) === false){
+                li.classList.add("kakusu-manga");
+            }else{
+                li.classList.remove("kakusu-manga");
+            }
+        }
+    };
+
+    // 詳細ページHTMLからカテゴリ文字列を取り、「マンガ」を含むか判定する。
+    // 判定材料の要素自体が無ければ null（判定不能、そのアイテムは表示のまま）
+    const classifyManga = (html) => {
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        const crumb = doc.querySelector("#wayfinding-breadcrumbs_feature_div");
+        const detail = doc.querySelector("#detailBullets_feature_div, #productDetails_feature_div");
+        if(!crumb && !detail) return null;
+        const text = (crumb ? crumb.textContent : "") + "\n" + (detail ? detail.textContent : "");
+        return text.includes("マンガ");
+    };
+
+    let mangaScanRunning = false;
+    const scanManga = async () => {
+        if(mangaScanRunning) return;
+        mangaScanRunning = true;
+        try{
+            let crawl_asins = [];
+            for(const li of getLIST()){
+                const asin = sanitizeASIN(li.getAttribute("data-asin"));
+                if(asin && getMangaCache(asin) === null && !crawl_asins.includes(asin)){
+                    crawl_asins.push(asin);
+                }
+            }
+            let manga_count = 0;
+            let other_count = 0;
+            let unknown_count = 0;
+            let last_crawl_time = 0;
+            while(crawl_asins.length > 0){
+                let now_time = Date.now();
+                const sleep_time = last_crawl_time + CROWL_INTERVAL - now_time;
+                if(sleep_time > 0){
+                    await sleep(sleep_time);
+                    now_time = Date.now();
+                }
+                last_crawl_time = now_time;
+                let task_list = [];
+                for(let i = 0; i < MAX_CROWLS && crawl_asins.length > 0; i++){
+                    const asin = crawl_asins.shift();
+                    task_list.push(
+                        fetch("https://www.amazon.co.jp/dp/" + asin, {
+                            credentials: "include",
+                            referrerPolicy: "no-referrer"
+                        }).then((response) => {
+                            if(!response.ok) throw Error(response.statusText);
+                            return response.text();
+                        }).then((text) => {
+                            const result = classifyManga(text);
+                            if(result === null){
+                                unknown_count++;
+                            }else{
+                                setMangaCache(asin, result);
+                                if(result) manga_count++; else other_count++;
+                            }
+                        }).catch((error) => {
+                            console.error(error);
+                            unknown_count++;
+                        })
+                    );
+                }
+                await Promise.all(task_list);
+                applyMangaFilter();
+            }
+            if(manga_count + other_count + unknown_count > 0){
+                let msg = "漫画判定：漫画" + manga_count + "件／漫画以外" + other_count + "件を非表示";
+                if(unknown_count > 0) msg += "／判定不能" + unknown_count + "件は表示のまま";
+                popup(msg);
+            }
+        }finally{
+            mangaScanRunning = false;
+        }
+    };
+
+    let mangaScanTimer = null;
+    const scheduleMangaScan = () => {
+        if(!isMangaOnly() || mangaScanRunning) return;
+        clearTimeout(mangaScanTimer);
+        mangaScanTimer = setTimeout(() => scanManga(), 2000);
+    };
+
+    // 漫画のみ表示のON/OFF切り替え（メニューコマンド用）
+    const toggleMangaOnly = () => {
+        if(isMangaOnly()){
+            localStorage.removeItem("MANGA_ONLY");
+            applyMangaFilter();
+            popup("漫画のみ表示をOFFにしました");
+        }else{
+            localStorage.setItem("MANGA_ONLY", "1");
+            applyMangaFilter();
+            popup("漫画のみ表示をONにしました");
+            scanManga();
+        }
     };
 
     ////////////////////////////////
@@ -1318,6 +1453,7 @@
     // メニューコマンドに登録
     GM_registerMenuCommand("非表示/確認", displayHide);
     GM_registerMenuCommand("Kindle注文済みスキャン", scanBought);
+    GM_registerMenuCommand("漫画のみ表示 ON/OFF", toggleMangaOnly);
     GM_registerMenuCommand("全部非表示", hideAll);
     GM_registerMenuCommand("Undo", undo);
     GM_registerMenuCommand("各種設定", configSetting);
