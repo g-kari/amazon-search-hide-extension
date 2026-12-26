@@ -645,6 +645,12 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
 
         // ポップアップを遅延表示
         popupDelay4hideNGASIN(hide_count, sp_count);
+
+        // 新しい結果アイテムが追加されたら購入済み自動スキャンを予約する
+        // （再読み込みなしのページ遷移や、結果の遅延描画でも拾えるように）
+        if(records && li_list.length > 0){
+            scheduleAutoScan();
+        }
     };
 
     ////////////////////////////////
@@ -848,6 +854,25 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
             }
             hideMain(null);
         }
+    };
+
+    ////////////////////////////////
+    // 購入済み自動スキャンのスケジューラ。
+    // 結果アイテムの追加を検知してデバウンス実行する（二重実行は防ぐ）
+    let autoScanTimer = null;
+    let autoScanRunning = false;
+    const scheduleAutoScan = () => {
+        if(localStorage.getItem("AUTO_SCAN_OFF")) return;
+        if(autoScanRunning) return;
+        clearTimeout(autoScanTimer);
+        autoScanTimer = setTimeout(async () => {
+            autoScanRunning = true;
+            try{
+                await scanBought(true);
+            }finally{
+                autoScanRunning = false;
+            }
+        }, 2000);
     };
 
     ////////////////////////////////
@@ -1296,8 +1321,8 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
     hideMain(null);
 
     // 購入済みの自動スキャン（「各種設定」でOFFにできる）。
-    // 結果リストの描画が落ち着くのを少し待ってから実行する
-    if(!localStorage.getItem("AUTO_SCAN_OFF")){
-        setTimeout(() => scanBought(true), 1500);
-    }
+    // 起動時はスケジューラ経由で実行し、履歴遷移（popstate）でも拾う。
+    // 再読み込みなしの遷移や結果の遅延描画は、結果アイテム追加の検知で拾う
+    scheduleAutoScan();
+    window.addEventListener("popstate", scheduleAutoScan);
 })();
