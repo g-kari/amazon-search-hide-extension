@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Validate manifest.json
@@ -17,6 +17,7 @@ jobs:
       - name: Syntax check
         run: |
           node --check amazon-search-hide.user.js
+          node --check dlsite-hide.user.js
           node --check content.js
           node --check popup.js
           node --check background.js

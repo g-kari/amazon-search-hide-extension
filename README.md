@@ -38,4 +38,5 @@ https://raw.githubusercontent.com/g-kari/amazon-search-hide-extension/main/amazo
 
 - `amazon-search-hide.user.js` — ユーザースクリプト本体（本命）
 - `manifest.json` / `content.js` / `popup.html` / `popup.js` / `background.js` — Chrome 拡張版
+- `dlsite-hide.user.js` — DLsite 版ユーザースクリプト。DLsite の検索結果（/fsr/）で、作品単位の [非表示]、[サークル非表示]、漫画のみ表示（作品形式 MNG 以外を隠す）が使える。インストールは https://raw.githubusercontent.com/g-kari/amazon-search-hide-extension/main/dlsite-hide.user.js から（Tampermonkey の自動更新対応）
 - `LICENSE` — MIT ライセンス全文
